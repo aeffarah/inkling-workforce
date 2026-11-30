@@ -26,6 +26,10 @@ Built for a **Token-Efficient CEO → Local Workforce** architecture:
 
 ---
 
+## Requirements
+- **Node.js `>= 22.5`** (uses built-in `node:sqlite`, zero npm runtime dependencies)
+- **LM Studio** (or OpenAI-compatible local server on `http://localhost:1235/v1`)
+
 ## 1. Link Globally into Antigravity
 
 ```bash
@@ -33,15 +37,23 @@ mkdir -p ~/.gemini/config/plugins
 ln -s ~/Projects/inkling-workforce ~/.gemini/config/plugins/inkling-workforce
 ```
 
+Exposes MCP tools (`inkling_list_models`, `inkling_list_roles`, `inkling_ask`, `inkling_start_job`, `inkling_run_task`, `inkling_job_status`, `inkling_list_jobs`, `inkling_cancel_job`) plus the `ceo-delegation` skill (`skills/ceo-delegation/SKILL.md`).
+
 ## 2. Standalone CLI & 24/7 Backlog Loop
 
 ```bash
-# List roles or inspect live macOS hardware thermal state
+# List roles, configured model aliases, or live macOS hardware thermal state
 ./src/cli.mjs roles
+./src/cli.mjs models
 ./src/cli.mjs thermal
 
-# Run a single autonomous task against any target repository
+# Run or resume a single autonomous task against any target repository
 ./src/cli.mjs run "Summarize the database schema" --cwd ~/Projects/my-app --role researcher
+./src/cli.mjs run --resume <job_id>
+
+# Inspect running/completed jobs and exception queue
+./src/cli.mjs status
+./src/cli.mjs exceptions
 
 # Run an unattended 24/7 backlog grinder (keep private backlogs in git-ignored ops/local/)
 ./src/cli.mjs loop ops/local/BACKLOG.md --cwd ~/Projects/my-app

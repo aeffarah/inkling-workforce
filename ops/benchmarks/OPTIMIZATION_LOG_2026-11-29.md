@@ -31,3 +31,9 @@
   - When a non-read-only loop task fails after `>= 4` steps due to a transient gateway/stream timeout and `git status --porcelain` is non-empty, the runner checks `.venv/bin/pytest -q` (if `.venv/bin/pytest` exists in `cwd`; safely skips non-pytest repos). If exit code is `0`, it logs `[loop] Pre-exception auto-verify passed — completing task instead of routing to [!]`, resolves the job's exception record, updates job metadata, and marks the task `[x]` with an auto-verified note.
 - **Version & Docs Sync:**
   - Bumped version to `0.6.0` across `package.json`, `plugin.json`, `src/agent.mjs` (`VERSION`), `src/cli.mjs`, and `src/mcp-server.mjs`, and documented v0.6.0 in `README.md`.
+
+---
+
+## 4. v0.6.1 — 24/7 Thermal-Only Continuous Mode & Zero-Email Charter
+- Replaced fixed `20m work / 10m break` Pomodoro timers with closed-loop **24/7 thermal-only pacing** (`1.5s` step breather on `nominal`, `8s` on `fair`, automatic `60s` polling cooldown loop only when `NSProcessInfo.thermalState` hits `serious` or `critical`).
+- Updated `BIBLE.md` and `skills/ceo-delegation/SKILL.md` to **v2.1** (chat-only reporting, zero automated emails, autonomous verified GitHub shipping).
