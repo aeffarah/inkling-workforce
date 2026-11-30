@@ -9,6 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+export const VERSION = "0.6.0";
 export const REPO_ROOT = path.resolve(__dirname, "..");
 export const ROLES_DIR = path.join(REPO_ROOT, "roles");
 export const LOCAL_OPS_DIR = path.join(REPO_ROOT, "ops", "local");
@@ -193,6 +194,15 @@ export function listOpenExceptions(limit = 20) {
 export function clearExceptions() {
   try {
     getStateDb().exec("UPDATE exceptions SET resolved = 1 WHERE resolved = 0");
+  } catch {
+    // ignore
+  }
+}
+
+export function resolveExceptionsForJob(jobId) {
+  if (!jobId) return;
+  try {
+    getStateDb().prepare("UPDATE exceptions SET resolved = 1 WHERE job_id = ? AND resolved = 0").run(jobId);
   } catch {
     // ignore
   }
@@ -877,6 +887,21 @@ export function getGitShortStatus(cwd) {
   } catch {
     return "";
   }
+}
+
+export function getGitPorcelainStatus(cwd) {
+  try {
+    return execFileSync("git", ["status", "--porcelain"], { cwd, encoding: "utf8" }).trim();
+  } catch {
+    return "";
+  }
+}
+
+export function isTransientGatewayError(errorMessage) {
+  const msg = String(errorMessage || "");
+  return /(timed?\s*out|timeout|socket\s+hang\s+up|econnreset|etimedout|econnrefused|epipe|predict\s+stream|llm\s+gateway|http\s+(400.*stream|408|429|502|503|504))/i.test(
+    msg
+  );
 }
 
 export function runDeterministicTests(cwd) {

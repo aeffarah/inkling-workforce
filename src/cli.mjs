@@ -1,4 +1,5 @@
 #!/opt/homebrew/opt/node@24/bin/node
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -8,13 +9,16 @@ import {
   MODEL_ALIASES,
   STEP_COOLDOWN_MS,
   TASK_COOLDOWN_SEC,
+  VERSION,
   WORK_WINDOW_MINUTES,
   clearExceptions,
   enforceThermalPolicy,
   generateBenchmark,
   generateDigest,
+  getGitPorcelainStatus,
   getGitShortStatus,
   getThermalStatus,
+  isTransientGatewayError,
   listJobs,
   listModels,
   listOpenExceptions,
@@ -22,12 +26,64 @@ import {
   loadJobMeta,
   recordException,
   resetThermalState,
+  resolveExceptionsForJob,
   runAgent,
   runDeterministicTests,
+  saveJobMeta,
   sleep,
   tailJobLog,
   triggerThermalBreak,
 } from "./agent.mjs";
+
+function startSleepImmunity() {
+  if (process.platform !== "darwin") return () => {};
+  let child = null;
+  try {
+    child = spawn("caffeinate", ["-i", "-w", String(process.pid)], {
+      stdio: "ignore",
+    });
+    child.on("error", () => {
+      child = null;
+    });
+    child.unref();
+  } catch {
+    child = null;
+  }
+
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    if (child && !child.killed) {
+      try {
+        child.kill();
+      } catch {
+        // ignore
+      }
+    }
+    child = null;
+  };
+
+  const onSigInt = () => {
+    cleanup();
+    process.exit(130);
+  };
+  const onSigTerm = () => {
+    cleanup();
+    process.exit(143);
+  };
+
+  process.once("exit", cleanup);
+  process.once("SIGINT", onSigInt);
+  process.once("SIGTERM", onSigTerm);
+
+  return () => {
+    cleanup();
+    process.off("exit", cleanup);
+    process.off("SIGINT", onSigInt);
+    process.off("SIGTERM", onSigTerm);
+  };
+}
 
 function parseArgs(argv) {
   const positional = [];
@@ -51,7 +107,7 @@ function parseArgs(argv) {
 }
 
 function printHelp() {
-  console.log(`Inkling Workforce CLI v0.5 (6-Layer Agentic Runtime | LM Studio: ${DEFAULT_BASE_URL})
+  console.log(`Inkling Workforce CLI v${VERSION} (6-Layer Agentic Runtime | LM Studio: ${DEFAULT_BASE_URL})
 Model Aliases: worker=${MODEL_ALIASES.worker} | quality=${MODEL_ALIASES.quality} | fast=${MODEL_ALIASES.fast}
 Thermal Policy: ${WORK_WINDOW_MINUTES}m work / ${BREAK_MINUTES}m break | ${STEP_COOLDOWN_MS}ms step breather | ${TASK_COOLDOWN_SEC}s between loop tasks
 
@@ -89,97 +145,133 @@ async function runBacklogLoop(backlogPath, { cwd, defaultRole, model, maxSteps, 
 
   console.log(`[loop] Watching ${resolvedBacklog}`);
   console.log(
-    `[loop] cwd=${path.resolve(cwd)} | defaultRole=${defaultRole} | model=${model} | thermal=${WORK_WINDOW_MINUTES}m/${BREAK_MINUTES}m`
+    `[loop] cwd=${path.resolve(cwd)} | defaultRole=${defaultRole} | model=${model} | thermal=${WORK_WINDOW_MINUTES}m/${BREAK_MINUTES}m` +
+      (process.platform === "darwin" ? " | sleepGuard=caffeinate -i" : "")
   );
 
-  while (true) {
-    const content = fs.readFileSync(resolvedBacklog, "utf8");
-    const lines = content.split("\n");
+  const stopSleepImmunity = startSleepImmunity();
+  try {
+    while (true) {
+      const content = fs.readFileSync(resolvedBacklog, "utf8");
+      const lines = content.split("\n");
 
-    // Layer 2 & 5: Halt sequential pipeline if an earlier item is marked [!] (unresolved exception) unless --continue-on-error
-    if (!continueOnError && lines.some((l) => /^\s*-\s*\[!\]\s+/.test(l))) {
-      await sleep(intervalSec * 1000);
-      continue;
-    }
+      // Layer 2 & 5: Halt sequential pipeline if an earlier item is marked [!] (unresolved exception) unless --continue-on-error
+      if (!continueOnError && lines.some((l) => /^\s*-\s*\[!\]\s+/.test(l))) {
+        await sleep(intervalSec * 1000);
+        continue;
+      }
 
-    const idx = lines.findIndex((l) => /^\s*-\s*\[\s\]\s+/.test(l));
-    if (idx === -1) {
-      await sleep(intervalSec * 1000);
-      continue;
-    }
+      const idx = lines.findIndex((l) => /^\s*-\s*\[\s\]\s+/.test(l));
+      if (idx === -1) {
+        await sleep(intervalSec * 1000);
+        continue;
+      }
 
-    await enforceThermalPolicy((m) => console.log(`[loop] ${m}`));
+      await enforceThermalPolicy((m) => console.log(`[loop] ${m}`));
 
-    const rawLine = lines[idx];
-    let taskText = rawLine.replace(/^\s*-\s*\[\s\]\s+/, "").trim();
-    let taskRole = defaultRole;
+      const rawLine = lines[idx];
+      let taskText = rawLine.replace(/^\s*-\s*\[\s\]\s+/, "").trim();
+      let taskRole = defaultRole;
 
-    const roleTag = taskText.match(/^\[role:([a-z0-9_-]+)\]\s*/i);
-    if (roleTag) {
-      taskRole = roleTag[1];
-      taskText = taskText.slice(roleTag[0].length).trim();
-    }
+      const roleTag = taskText.match(/^\[role:([a-z0-9_-]+)\]\s*/i);
+      if (roleTag) {
+        taskRole = roleTag[1];
+        taskText = taskText.slice(roleTag[0].length).trim();
+      }
 
-    console.log(`\n[loop] Picked task (role=${taskRole}): ${taskText}`);
+      console.log(`\n[loop] Picked task (role=${taskRole}): ${taskText}`);
 
-    lines[idx] = rawLine.replace("- [ ]", "- [~]");
-    fs.writeFileSync(resolvedBacklog, lines.join("\n"), "utf8");
+      lines[idx] = rawLine.replace("- [ ]", "- [~]");
+      fs.writeFileSync(resolvedBacklog, lines.join("\n"), "utf8");
 
-    const beforeGit = getGitShortStatus(cwd);
-    let job = await runAgent({
-      task: taskText,
-      cwd,
-      role: taskRole,
-      model,
-      maxSteps,
-      onLog: (m) => console.log(`  ${m}`),
-    });
-
-    // Layer 2 Auto-Resume: If interrupted at step >= 2 by a transient error, resume once from SQLite checkpoint!
-    if (job.status !== "completed" && job.step >= 2) {
-      console.log(`[loop] Auto-resuming interrupted job ${job.id} from SQLite checkpoint (step ${job.step})...`);
-      await sleep(10_000);
-      job = await runAgent({
-        resumeJobId: job.id,
+      const beforeGit = getGitShortStatus(cwd);
+      let job = await runAgent({
+        task: taskText,
         cwd,
         role: taskRole,
         model,
         maxSteps,
         onLog: (m) => console.log(`  ${m}`),
       });
-    }
 
-    // Layer 5 Deterministic Verification Gate
-    const testRes = runDeterministicTests(cwd);
-    const afterGit = getGitShortStatus(cwd);
-    let gateError = null;
-    if (job.status !== "completed") {
-      gateError = job.error || "job failed";
-    } else if (testRes.ran && !testRes.ok) {
-      gateError = "pytest suite failed post-check";
-      recordException({ jobId: job.id, role: taskRole, cwd, task: taskText, reason: gateError });
-    } else if (!job.readOnly && taskRole !== "qa-gatekeeper" && beforeGit === afterGit && !afterGit) {
-      gateError = "no files were created or modified";
-      recordException({ jobId: job.id, role: taskRole, cwd, task: taskText, reason: gateError });
-    }
+      // Layer 2 Auto-Resume: If interrupted at step >= 2 by a transient error, resume once from SQLite checkpoint!
+      if (job.status !== "completed" && job.step >= 2) {
+        console.log(`[loop] Auto-resuming interrupted job ${job.id} from SQLite checkpoint (step ${job.step})...`);
+        await sleep(10_000);
+        job = await runAgent({
+          resumeJobId: job.id,
+          cwd,
+          role: taskRole,
+          model,
+          maxSteps,
+          onLog: (m) => console.log(`  ${m}`),
+        });
+      }
 
-    const latestLines = fs.readFileSync(resolvedBacklog, "utf8").split("\n");
-    const currentIdx = latestLines.findIndex((l) => l.includes(taskText.slice(0, 40)) && l.includes("- [~]"));
-    const targetIdx = currentIdx !== -1 ? currentIdx : idx;
+      // Layer 5 Deterministic Verification Gate (+ v0.6 Pre-Exception Auto-Verify Gate)
+      const afterGit = getGitShortStatus(cwd);
+      let gateError = null;
+      let autoVerified = false;
+      if (job.status !== "completed") {
+        const porcelain = getGitPorcelainStatus(cwd);
+        const canAutoVerify =
+          !job.readOnly &&
+          (job.step || 0) >= 4 &&
+          isTransientGatewayError(job.error) &&
+          Boolean(porcelain);
+        if (canAutoVerify) {
+          const testRes = runDeterministicTests(cwd);
+          if (testRes.ran && testRes.ok) {
+            console.log("[loop] Pre-exception auto-verify passed — completing task instead of routing to [!]");
+            autoVerified = true;
+            const summaryLine = testRes.output.split("\n").pop() || "exit 0";
+            job.status = "completed";
+            job.finishedAt = new Date().toISOString();
+            job.summary = `Auto-verified after transient timeout (${job.error}): .venv/bin/pytest -q passed (${summaryLine}).`;
+            job.error = null;
+            job.gitStatus = afterGit;
+            saveJobMeta(job);
+            resolveExceptionsForJob(job.id);
+          } else {
+            gateError = job.error || "job failed";
+          }
+        } else {
+          gateError = job.error || "job failed";
+        }
+      } else {
+        const testRes = runDeterministicTests(cwd);
+        if (testRes.ran && !testRes.ok) {
+          gateError = "pytest suite failed post-check";
+          recordException({ jobId: job.id, role: taskRole, cwd, task: taskText, reason: gateError });
+        } else if (!job.readOnly && taskRole !== "qa-gatekeeper" && beforeGit === afterGit && !afterGit) {
+          gateError = "no files were created or modified";
+          recordException({ jobId: job.id, role: taskRole, cwd, task: taskText, reason: gateError });
+        }
+      }
 
-    if (!gateError) {
-      latestLines[targetIdx] = latestLines[targetIdx].replace("- [~]", "- [x]") + ` _(role: ${taskRole}, job: ${job.id})_`;
-      console.log(`[loop] Task verified & completed (${job.id}). Cooling ${TASK_COOLDOWN_SEC}s before next item...`);
-    } else {
-      latestLines[targetIdx] =
-        latestLines[targetIdx].replace("- [~]", "- [!]") + ` _(blocked: ${gateError} | job: ${job.id})_`;
-      console.log(`[loop] Task routed to Exception Queue (${job.id}): ${gateError}.`);
-    }
-    fs.writeFileSync(resolvedBacklog, latestLines.join("\n"), "utf8");
+      const latestLines = fs.readFileSync(resolvedBacklog, "utf8").split("\n");
+      const currentIdx = latestLines.findIndex((l) => l.includes(taskText.slice(0, 40)) && l.includes("- [~]"));
+      const targetIdx = currentIdx !== -1 ? currentIdx : idx;
 
-    if (TASK_COOLDOWN_SEC > 0) {
-      await sleep(TASK_COOLDOWN_SEC * 1000);
+      if (!gateError) {
+        const note = autoVerified
+          ? ` _(role: ${taskRole}, job: ${job.id}, auto-verified after transient timeout)_`
+          : ` _(role: ${taskRole}, job: ${job.id})_`;
+        latestLines[targetIdx] = latestLines[targetIdx].replace("- [~]", "- [x]") + note;
+        console.log(`[loop] Task verified & completed (${job.id}). Cooling ${TASK_COOLDOWN_SEC}s before next item...`);
+      } else {
+        latestLines[targetIdx] =
+          latestLines[targetIdx].replace("- [~]", "- [!]") + ` _(blocked: ${gateError} | job: ${job.id})_`;
+        console.log(`[loop] Task routed to Exception Queue (${job.id}): ${gateError}.`);
+      }
+      fs.writeFileSync(resolvedBacklog, latestLines.join("\n"), "utf8");
+
+      if (TASK_COOLDOWN_SEC > 0) {
+        await sleep(TASK_COOLDOWN_SEC * 1000);
+      }
     }
+  } finally {
+    stopSleepImmunity();
   }
 }
 
@@ -276,18 +368,24 @@ async function main() {
       console.error("Error: missing task description (or --resume <job_id>).");
       process.exit(1);
     }
-    const job = await runAgent({
-      task,
-      cwd: flags.cwd || process.cwd(),
-      role: flags.role || DEFAULT_ROLE,
-      model: flags.model || "worker",
-      baseUrl: flags["base-url"] || DEFAULT_BASE_URL,
-      maxSteps: flags["max-steps"] ? Number(flags["max-steps"]) : null,
-      readOnly: flags["read-only"] ? true : null,
-      jobId: flags["job-id"] || null,
-      resumeJobId: flags.resume || null,
-      onLog: (m) => console.error(m),
-    });
+    const stopSleepImmunity = startSleepImmunity();
+    let job;
+    try {
+      job = await runAgent({
+        task,
+        cwd: flags.cwd || process.cwd(),
+        role: flags.role || DEFAULT_ROLE,
+        model: flags.model || "worker",
+        baseUrl: flags["base-url"] || DEFAULT_BASE_URL,
+        maxSteps: flags["max-steps"] ? Number(flags["max-steps"]) : null,
+        readOnly: flags["read-only"] ? true : null,
+        jobId: flags["job-id"] || null,
+        resumeJobId: flags.resume || null,
+        onLog: (m) => console.error(m),
+      });
+    } finally {
+      stopSleepImmunity();
+    }
     console.log(JSON.stringify(job, null, 2));
     if (job.status !== "completed") process.exit(1);
     return;

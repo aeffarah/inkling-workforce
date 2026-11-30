@@ -8,6 +8,7 @@ import {
   DEFAULT_BASE_URL,
   DEFAULT_MODEL,
   DEFAULT_ROLE,
+  VERSION,
   chatCompletion,
   generateBenchmark,
   generateDigest,
@@ -378,7 +379,7 @@ rl.on("line", async (line) => {
         result: {
           protocolVersion: params?.protocolVersion || "2024-11-05",
           capabilities: { tools: {} },
-          serverInfo: { name: "inkling-workforce-mcp", version: "0.5.0" },
+          serverInfo: { name: "inkling-workforce-mcp", version: VERSION },
         },
       });
     } else if (method === "ping") {

@@ -17,8 +17,11 @@ Built for a **Token-Efficient CEO → Local Workforce** architecture:
   - Enforces a **single-flight GPU lock** (`concurrency = 1`) and **20m work / 10m break** Pomodoro sprints so laptops never thermal-soak during 24/7 runs.
 - **Hard Governance Guardrails (`BIBLE.md`):**
   - Runtime blocks `git push`, `gh pr`, and remote Git mutations inside worker shells — all work stays strictly local until verified and human-approved.
+- **v0.6.0 Sleep Immunity & Pre-Exception Auto-Verify (`src/cli.mjs`, `src/agent.mjs`):**
+  - Spawns a lightweight `caffeinate -i -w <pid>` guard on macOS during active worker runs/loops (with clean teardown on `exit`/`SIGINT`/`SIGTERM`) so idle sleep never severs local LLM streams, while keeping `20m/10m` Pomodoro breaks and hardware thermal breathers intact.
+  - Before routing a transient gateway/stream timeout to `[!]` on a write job with `>= 4` steps and modified files (`git status --porcelain`), runs `.venv/bin/pytest -q` (if present) and completes the task `[x]` when green instead of discarding finished work.
 - **v0.5 Fast-Start Engine (`src/agent.mjs`):** Pre-hydrates backticked target files into Step 1, reads 300-line windows, and runs an automatic `maxSteps - 4` pre-final test gate.
-- **Benchmarked on Real Thinking-Model Workloads:** See [`ops/benchmarks/BASELINE_2026-11-26.md`](ops/benchmarks/BASELINE_2026-11-26.md) and [`ops/benchmarks/OPTIMIZATION_LOG_2026-11-27.md`](ops/benchmarks/OPTIMIZATION_LOG_2026-11-27.md).
+- **Benchmarked on Real Thinking-Model Workloads:** See [`ops/benchmarks/BASELINE_2026-11-26.md`](ops/benchmarks/BASELINE_2026-11-26.md), [`ops/benchmarks/OPTIMIZATION_LOG_2026-11-27.md`](ops/benchmarks/OPTIMIZATION_LOG_2026-11-27.md), and [`ops/benchmarks/OPTIMIZATION_LOG_2026-11-29.md`](ops/benchmarks/OPTIMIZATION_LOG_2026-11-29.md).
 
 ---
 
