@@ -9,8 +9,10 @@ import {
   MODEL_ALIASES,
   STEP_COOLDOWN_MS,
   TASK_COOLDOWN_SEC,
+  THERMAL_MAX_COOLDOWN_MINUTES,
+  THERMAL_POLL_SEC,
   VERSION,
-  WORK_WINDOW_MINUTES,
+  WARM_STEP_COOLDOWN_MS,
   clearExceptions,
   enforceThermalPolicy,
   generateBenchmark,
@@ -109,7 +111,7 @@ function parseArgs(argv) {
 function printHelp() {
   console.log(`Inkling Workforce CLI v${VERSION} (6-Layer Agentic Runtime | LM Studio: ${DEFAULT_BASE_URL})
 Model Aliases: worker=${MODEL_ALIASES.worker} | quality=${MODEL_ALIASES.quality} | fast=${MODEL_ALIASES.fast}
-Thermal Policy: ${WORK_WINDOW_MINUTES}m work / ${BREAK_MINUTES}m break | ${STEP_COOLDOWN_MS}ms step breather | ${TASK_COOLDOWN_SEC}s between loop tasks
+Thermal Policy: 24/7 Thermal-Only Mode (NSProcessInfo.thermalState) | nominal ${STEP_COOLDOWN_MS / 1000}s / fair ${WARM_STEP_COOLDOWN_MS / 1000}s breather | serious/critical ${THERMAL_POLL_SEC}s live cooldown (cap ${THERMAL_MAX_COOLDOWN_MINUTES}m) | ${TASK_COOLDOWN_SEC}s task handoff
 
 Commands:
   run "<task>"          Run a single autonomous Inkling worker task (SQLite checkpointed)
@@ -128,7 +130,7 @@ Commands:
 
   exceptions [clear]    View (or clear) the Layer 1 Exception Queue
   thermal [action]      status (default) | break [minutes] | reset
-  digest                Generate a 5h Local Build, Exception & GitHub Sign-Off Digest
+  digest                Generate a Local Build, Exception & GitHub Sign-Off Digest (CLI/chat report)
   benchmark             Show SQLite LLM gateway traces & swarm telemetry
   roles                 List defined worker roles in roles/
   models                List models currently available on LM Studio
@@ -145,7 +147,7 @@ async function runBacklogLoop(backlogPath, { cwd, defaultRole, model, maxSteps, 
 
   console.log(`[loop] Watching ${resolvedBacklog}`);
   console.log(
-    `[loop] cwd=${path.resolve(cwd)} | defaultRole=${defaultRole} | model=${model} | thermal=${WORK_WINDOW_MINUTES}m/${BREAK_MINUTES}m` +
+    `[loop] cwd=${path.resolve(cwd)} | defaultRole=${defaultRole} | model=${model} | thermal=24/7-only (nominal=${STEP_COOLDOWN_MS / 1000}s, fair=${WARM_STEP_COOLDOWN_MS / 1000}s, hot=${THERMAL_POLL_SEC}s poll/${THERMAL_MAX_COOLDOWN_MINUTES}m cap)` +
       (process.platform === "darwin" ? " | sleepGuard=caffeinate -i" : "")
   );
 
@@ -258,7 +260,10 @@ async function runBacklogLoop(backlogPath, { cwd, defaultRole, model, maxSteps, 
           ? ` _(role: ${taskRole}, job: ${job.id}, auto-verified after transient timeout)_`
           : ` _(role: ${taskRole}, job: ${job.id})_`;
         latestLines[targetIdx] = latestLines[targetIdx].replace("- [~]", "- [x]") + note;
-        console.log(`[loop] Task verified & completed (${job.id}). Cooling ${TASK_COOLDOWN_SEC}s before next item...`);
+        console.log(
+          `[loop] Task verified & completed (${job.id}).` +
+            (TASK_COOLDOWN_SEC > 0 ? ` Next item in ${TASK_COOLDOWN_SEC}s...` : " Moving immediately to next item...")
+        );
       } else {
         latestLines[targetIdx] =
           latestLines[targetIdx].replace("- [~]", "- [!]") + ` _(blocked: ${gateError} | job: ${job.id})_`;

@@ -57,7 +57,7 @@ const TOOLS = [
   },
   {
     name: "inkling_start_job",
-    description: "Launch an autonomous Inkling worker agent in the background on any workspace directory. Respects single-flight GPU lock and 20m/10m + hardware thermal breaks.",
+    description: "Launch an autonomous Inkling worker agent in the background on any workspace directory. Runs in 24/7 Thermal-Only Mode with single-flight GPU lock and live macOS NSProcessInfo.thermalState protection.",
     inputSchema: {
       type: "object",
       properties: {
@@ -101,7 +101,7 @@ const TOOLS = [
   },
   {
     name: "inkling_list_jobs",
-    description: "List recent/running Inkling jobs alongside current Mac thermal duty-cycle status.",
+    description: "List recent/running Inkling jobs alongside current live Mac hardware thermal status.",
     inputSchema: {
       type: "object",
       properties: {
@@ -122,7 +122,7 @@ const TOOLS = [
   },
   {
     name: "inkling_thermal",
-    description: "Inspect or control the 20m/10m + hardware Mac thermal duty-cycle state (status, trigger break, or reset).",
+    description: "Inspect or control 24/7 Thermal-Only hardware state (live NSProcessInfo.thermalState status, optional manual break, or reset).",
     inputSchema: {
       type: "object",
       properties: {
@@ -133,7 +133,7 @@ const TOOLS = [
   },
   {
     name: "inkling_digest",
-    description: "Generate a 4-6h Local Build & GitHub Triage Digest for a target repo.",
+    description: "Generate a Local Build & GitHub Triage Digest for a target repo (for CLI/chat reporting).",
     inputSchema: {
       type: "object",
       properties: {

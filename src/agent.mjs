@@ -9,7 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-export const VERSION = "0.6.0";
+export const VERSION = "0.6.1";
 export const REPO_ROOT = path.resolve(__dirname, "..");
 export const ROLES_DIR = path.join(REPO_ROOT, "roles");
 export const LOCAL_OPS_DIR = path.join(REPO_ROOT, "ops", "local");
@@ -39,13 +39,13 @@ export const DB_FILE = path.join(STATE_DIR, "state.db");
 export const THERMAL_FILE = path.join(STATE_DIR, "thermal.json");
 export const LOCK_FILE = path.join(STATE_DIR, "inference.lock");
 
-// Thermal & anti-burnout pacing defaults (20m work / 10m break = 20m rest/hr + hardware sensor)
-export const WORK_WINDOW_MINUTES = Number(process.env.INKLING_WORK_MINUTES ?? 20);
-export const BREAK_MINUTES = Number(process.env.INKLING_BREAK_MINUTES ?? 10);
-export const IDLE_RESET_MINUTES = Number(process.env.INKLING_IDLE_RESET_MINUTES ?? 10);
-export const STEP_COOLDOWN_MS = Number(process.env.INKLING_STEP_COOLDOWN_MS ?? 8000);
-export const WARM_STEP_COOLDOWN_MS = Number(process.env.INKLING_WARM_STEP_COOLDOWN_MS ?? 18000);
-export const TASK_COOLDOWN_SEC = Number(process.env.INKLING_TASK_COOLDOWN_SEC ?? 60);
+// 24/7 Thermal-Only Continuous Mode defaults (zero artificial fixed breaks; hardware NSProcessInfo.thermalState only)
+export const STEP_COOLDOWN_MS = Number(process.env.INKLING_STEP_COOLDOWN_MS ?? 1500);
+export const WARM_STEP_COOLDOWN_MS = Number(process.env.INKLING_WARM_STEP_COOLDOWN_MS ?? 8000);
+export const THERMAL_POLL_SEC = Number(process.env.INKLING_THERMAL_POLL_SEC ?? 60);
+export const THERMAL_MAX_COOLDOWN_MINUTES = Number(process.env.INKLING_THERMAL_MAX_COOLDOWN_MINUTES ?? 15);
+export const BREAK_MINUTES = Number(process.env.INKLING_BREAK_MINUTES ?? 10); // default duration for explicit manual `thermal break`
+export const TASK_COOLDOWN_SEC = Number(process.env.INKLING_TASK_COOLDOWN_SEC ?? 5);
 export const HTTP_TIMEOUT_MS = Number(process.env.INKLING_HTTP_TIMEOUT_MS ?? 1200_000); // 20 min (eliminates Node fetch 300s headersTimeout)
 
 const THERMAL_LABELS = ["nominal", "fair", "serious", "critical"];
@@ -208,7 +208,7 @@ export function resolveExceptionsForJob(jobId) {
   }
 }
 
-// ─── Thermal Duty-Cycle, Hardware Sensor & Single-Flight GPU Guard ──────────
+// ─── 24/7 Thermal-Only Hardware Sensor & Single-Flight GPU Guard ────────────
 
 export function getMacHardwareThermal() {
   if (process.platform !== "darwin") return { level: 0, label: "nominal" };
@@ -237,7 +237,7 @@ export function readThermalState() {
   } catch {
     // ignore corrupt state
   }
-  return { windowStartedAt: null, lastCallAt: null, cooldownUntil: null };
+  return { lastCallAt: null, cooldownUntil: null, reason: null };
 }
 
 export function writeThermalState(state) {
@@ -248,20 +248,18 @@ export function writeThermalState(state) {
 export function triggerThermalBreak(minutes = BREAK_MINUTES) {
   const now = Date.now();
   const cooldownUntil = now + minutes * 60_000;
-  writeThermalState({ windowStartedAt: null, lastCallAt: now, cooldownUntil });
+  writeThermalState({ lastCallAt: now, cooldownUntil, reason: "manual_break" });
   return getThermalStatus();
 }
 
 export function resetThermalState() {
-  writeThermalState({ windowStartedAt: null, lastCallAt: null, cooldownUntil: null });
+  writeThermalState({ lastCallAt: null, cooldownUntil: null, reason: null });
   return getThermalStatus();
 }
 
 export function getThermalStatus() {
   const now = Date.now();
   const s = readThermalState();
-  const workMs = WORK_WINDOW_MINUTES * 60_000;
-  const idleResetMs = IDLE_RESET_MINUTES * 60_000;
   const hw = getMacHardwareThermal();
 
   let lockHolderPid = null;
@@ -274,11 +272,22 @@ export function getThermalStatus() {
     // ignore
   }
 
-  const policy = `${WORK_WINDOW_MINUTES}m work / ${BREAK_MINUTES}m break | step breather ${STEP_COOLDOWN_MS}ms (${WARM_STEP_COOLDOWN_MS}ms if warm)`;
+  const policy = `24/7 thermal-only (NSProcessInfo.thermalState) | nominal ${STEP_COOLDOWN_MS / 1000}s / fair ${WARM_STEP_COOLDOWN_MS / 1000}s breather | serious/critical live ${THERMAL_POLL_SEC}s poll cooldown (cap ${THERMAL_MAX_COOLDOWN_MINUTES}m)`;
 
-  if (s.cooldownUntil && now < s.cooldownUntil) {
+  if (hw.level >= 2) {
     return {
-      mode: "cooling_down",
+      mode: "hardware_thermal_cooldown",
+      macThermal: `${hw.label} (${hw.level}/3)`,
+      pollIntervalSec: THERMAL_POLL_SEC,
+      maxCooldownMin: THERMAL_MAX_COOLDOWN_MINUTES,
+      policy,
+      activeInferencePid: lockHolderPid,
+    };
+  }
+
+  if (s.reason === "manual_break" && s.cooldownUntil && now < s.cooldownUntil) {
+    return {
+      mode: "manual_cooldown",
       macThermal: `${hw.label} (${hw.level}/3)`,
       remainingBreakSec: Math.ceil((s.cooldownUntil - now) / 1000),
       resumesAt: new Date(s.cooldownUntil).toISOString(),
@@ -287,79 +296,76 @@ export function getThermalStatus() {
     };
   }
 
-  const idleTooLong = !s.lastCallAt || now - s.lastCallAt >= idleResetMs;
-  const activeElapsedMs = idleTooLong || !s.windowStartedAt ? 0 : Math.max(0, now - s.windowStartedAt);
-  const remainingWorkMin = Math.max(0, Math.round((workMs - activeElapsedMs) / 60_000));
-
   return {
-    mode: hw.level >= 2 ? "hardware_hot_pause" : lockHolderPid ? "inferring" : "ready",
+    mode: lockHolderPid ? "inferring" : "continuous_ready",
     macThermal: `${hw.label} (${hw.level}/3)`,
-    activeWindowElapsedMin: Math.round(activeElapsedMs / 60_000),
-    nextBreakInMin: remainingWorkMin,
+    stepBreatherMs: hw.level >= 1 ? WARM_STEP_COOLDOWN_MS : STEP_COOLDOWN_MS,
     policy,
     activeInferencePid: lockHolderPid,
   };
 }
 
 export async function enforceThermalPolicy(onLog = null) {
-  let hw = getMacHardwareThermal();
-  while (hw.level >= 2) {
-    const emergencyBreakMs = BREAK_MINUTES * 60_000;
-    const cooldownUntil = Date.now() + emergencyBreakMs;
-    writeThermalState({ windowStartedAt: null, lastCallAt: Date.now(), cooldownUntil });
-    if (onLog) {
-      onLog(
-        `🔥 macOS thermal sensor reports ${hw.label.toUpperCase()} (${hw.level}/3) — taking immediate ${BREAK_MINUTES}m anti-burnout break!`
-      );
-    }
-    await sleep(emergencyBreakMs);
-    hw = getMacHardwareThermal();
-  }
-
-  if (WORK_WINDOW_MINUTES <= 0 || BREAK_MINUTES <= 0) return;
-
-  const workMs = WORK_WINDOW_MINUTES * 60_000;
-  const breakMs = BREAK_MINUTES * 60_000;
-  const idleResetMs = IDLE_RESET_MINUTES * 60_000;
-
-  let state = readThermalState();
-  let now = Date.now();
-
-  if (state.cooldownUntil && now < state.cooldownUntil) {
+  // Honor explicit manual breaks requested via `thermal break [minutes]`
+  const state = readThermalState();
+  const now = Date.now();
+  if (state.reason === "manual_break" && state.cooldownUntil && now < state.cooldownUntil) {
     const waitMs = state.cooldownUntil - now;
     if (onLog) {
       onLog(
-        `🌡️ Thermal break active — resting Mac for ${(waitMs / 60_000).toFixed(1)}m (until ${new Date(state.cooldownUntil).toISOString()})`
+        `🌡️ Manual thermal break active — pausing for ${(waitMs / 60_000).toFixed(1)}m (until ${new Date(state.cooldownUntil).toISOString()})`
       );
     }
     await sleep(waitMs);
-    now = Date.now();
-    writeThermalState({ windowStartedAt: now, lastCallAt: now, cooldownUntil: null });
-    return;
+    writeThermalState({ lastCallAt: Date.now(), cooldownUntil: null, reason: null });
   }
 
-  if (!state.windowStartedAt || !state.lastCallAt || now - state.lastCallAt >= idleResetMs) {
-    writeThermalState({ windowStartedAt: now, lastCallAt: now, cooldownUntil: null });
-    return;
-  }
+  // 24/7 Thermal-Only Hardware Guard: pause ONLY if NSProcessInfo.thermalState is serious (2) or critical (3)
+  let hw = getMacHardwareThermal();
+  if (hw.level >= 2) {
+    const startedAt = Date.now();
+    const pollSec = Math.max(5, THERMAL_POLL_SEC);
+    const pollMs = pollSec * 1000;
+    const maxCooldownMs = Math.max(1, THERMAL_MAX_COOLDOWN_MINUTES) * 60_000;
+    const capDeadline = startedAt + maxCooldownMs;
 
-  if (now - state.windowStartedAt >= workMs) {
-    const cooldownUntil = now + breakMs;
-    writeThermalState({ windowStartedAt: null, lastCallAt: now, cooldownUntil });
     if (onLog) {
       onLog(
-        `🌡️ Reached ${WORK_WINDOW_MINUTES}m active sprint — taking ${BREAK_MINUTES}m employee cooldown break until ${new Date(cooldownUntil).toISOString()}`
+        `🔥 macOS thermal sensor reports ${hw.label.toUpperCase()} (${hw.level}/3) — entering live thermal cooldown (polling every ${pollSec}s until nominal/fair, safety cap ${THERMAL_MAX_COOLDOWN_MINUTES}m)...`
       );
     }
-    await sleep(breakMs);
-    const resumed = Date.now();
-    writeThermalState({ windowStartedAt: resumed, lastCallAt: resumed, cooldownUntil: null });
-    if (onLog) onLog(`🌡️ Break complete — resuming work with a fresh ${WORK_WINDOW_MINUTES}m sprint.`);
-    return;
+
+    while (hw.level >= 2) {
+      const remainingCapMs = capDeadline - Date.now();
+      if (remainingCapMs <= 0) {
+        if (onLog) {
+          onLog(
+            `⚠️ Thermal cooldown reached ${THERMAL_MAX_COOLDOWN_MINUTES}m safety cap (sensor still ${hw.label} ${hw.level}/3) — resuming carefully.`
+          );
+        }
+        break;
+      }
+
+      const waitMs = Math.min(pollMs, remainingCapMs);
+      writeThermalState({ lastCallAt: Date.now(), cooldownUntil: Date.now() + waitMs, reason: "hardware_thermal" });
+      await sleep(waitMs);
+      hw = getMacHardwareThermal();
+
+      if (hw.level >= 2 && Date.now() < capDeadline && onLog) {
+        const elapsedMin = ((Date.now() - startedAt) / 60_000).toFixed(1);
+        onLog(
+          `🌡️ Live thermal poll (${elapsedMin}m/${THERMAL_MAX_COOLDOWN_MINUTES}m): still ${hw.label.toUpperCase()} (${hw.level}/3) — waiting another ${pollSec}s...`
+        );
+      }
+    }
+
+    if (hw.level < 2 && onLog) {
+      const elapsedMin = ((Date.now() - startedAt) / 60_000).toFixed(1);
+      onLog(`✅ macOS thermal cooled to ${hw.label} (${hw.level}/3) after ${elapsedMin}m — resuming 24/7 continuous operation.`);
+    }
   }
 
-  state.lastCallAt = now;
-  writeThermalState(state);
+  writeThermalState({ lastCallAt: Date.now(), cooldownUntil: null, reason: null });
 }
 
 async function withSingleFlightLock(fn, onLog = null) {
@@ -1047,10 +1053,14 @@ export async function runAgent({
     for (let step = startStep; step <= effectiveMaxSteps; step++) {
       if (step > startStep) {
         const hw = getMacHardwareThermal();
-        const breatherMs = hw.level >= 1 ? WARM_STEP_COOLDOWN_MS : STEP_COOLDOWN_MS;
-        if (breatherMs > 0) {
-          if (hw.level >= 1) log(`🌡️ Mac warm (${hw.label}) — extending step breather to ${breatherMs / 1000}s`);
-          await sleep(breatherMs);
+        if (hw.level < 2) {
+          const breatherMs = hw.level === 1 ? WARM_STEP_COOLDOWN_MS : STEP_COOLDOWN_MS;
+          if (breatherMs > 0) {
+            if (hw.level === 1) {
+              log(`🌡️ Mac warm (${hw.label} 1/3) — gentle ${breatherMs / 1000}s step breather`);
+            }
+            await sleep(breatherMs);
+          }
         }
       }
 

@@ -3,7 +3,7 @@
 Zero-dependency **Local Agent Swarm & Antigravity MCP Plugin** powered by **Thinking Machines Lab's Inkling** (`inkling-2-mini`) running locally in LM Studio.
 
 Built for a **Token-Efficient CEO → Local Workforce** architecture:
-- **Cloud CEO (Google Antigravity):** High-level architecture, product direction, code review, 5-hour triage digests, and human-gated GitHub releases.
+- **Cloud CEO (Google Antigravity):** High-level architecture, product direction, code review, high-velocity chat reporting, and verified GitHub releases.
 - **Local Workforce (Inkling via LM Studio):** 24/7 **$0-token** autonomous implementation, eval generation, testing, debugging, and codebase scouting across any repository — protected by closed-loop macOS hardware thermal management.
 
 ---
@@ -12,13 +12,14 @@ Built for a **Token-Efficient CEO → Local Workforce** architecture:
 - **10 Versioned Specialist Roles (`roles/*.md`):**
   - *Leadership:* `chief-of-staff`, `product-manager`
   - *Engineering & QA:* `implementer`, `eval-capture-engineer`, `backend-platform-engineer`, `pwa-frontend-engineer`, `test-writer`, `bug-fixer`, `researcher` (read-only), `qa-gatekeeper`
-- **Hardware-Closed-Loop Thermal Anti-Burnout (`src/agent.mjs`):**
-  - Queries macOS `NSProcessInfo.thermalState` before every LLM step (`8s` breather when `nominal`, `18s` when `fair`/warm, immediate `10m` pause if `serious`/`critical`).
-  - Enforces a **single-flight GPU lock** (`concurrency = 1`) and **20m work / 10m break** Pomodoro sprints so laptops never thermal-soak during 24/7 runs.
-- **Hard Governance Guardrails (`BIBLE.md`):**
-  - Runtime blocks `git push`, `gh pr`, and remote Git mutations inside worker shells — all work stays strictly local until verified and human-approved.
+- **v0.6.1 — 24/7 Thermal-Only Continuous Mode (`src/agent.mjs`, `src/cli.mjs`):**
+  - Zero artificial fixed breaks when the Mac is cool — pauses **ONLY** when macOS `NSProcessInfo.thermalState` reaches `serious` (`2/3`) or `critical` (`3/3`).
+  - `nominal` (`0/3`): full continuous speed (`1.5s` micro-breather between steps); `fair` (`1/3`): gentle `8s` step breather; `serious`/`critical`: automatic live thermal cooldown loop polling every `60s` until cool (safety cap `15m`), then resuming immediately.
+  - Enforces a **single-flight GPU lock** (`concurrency = 1`) across the machine.
+- **Hard Governance Guardrails (`BIBLE.md` v2.1):**
+  - Runtime blocks `git push`, `gh pr`, and remote Git mutations inside worker shells (`BLOCKED_REMOTE_PATTERNS`) — all worker output stays strictly local until verified.
 - **v0.6.0 Sleep Immunity & Pre-Exception Auto-Verify (`src/cli.mjs`, `src/agent.mjs`):**
-  - Spawns a lightweight `caffeinate -i -w <pid>` guard on macOS during active worker runs/loops (with clean teardown on `exit`/`SIGINT`/`SIGTERM`) so idle sleep never severs local LLM streams, while keeping `20m/10m` Pomodoro breaks and hardware thermal breathers intact.
+  - Spawns a lightweight `caffeinate -i -w <pid>` guard on macOS during active worker runs/loops (with clean teardown on `exit`/`SIGINT`/`SIGTERM`) so idle sleep never severs local LLM streams, while keeping live hardware thermal protection intact.
   - Before routing a transient gateway/stream timeout to `[!]` on a write job with `>= 4` steps and modified files (`git status --porcelain`), runs `.venv/bin/pytest -q` (if present) and completes the task `[x]` when green instead of discarding finished work.
 - **v0.5 Fast-Start Engine (`src/agent.mjs`):** Pre-hydrates backticked target files into Step 1, reads 300-line windows, and runs an automatic `maxSteps - 4` pre-final test gate.
 - **Benchmarked on Real Thinking-Model Workloads:** See [`ops/benchmarks/BASELINE_2026-11-26.md`](ops/benchmarks/BASELINE_2026-11-26.md), [`ops/benchmarks/OPTIMIZATION_LOG_2026-11-27.md`](ops/benchmarks/OPTIMIZATION_LOG_2026-11-27.md), and [`ops/benchmarks/OPTIMIZATION_LOG_2026-11-29.md`](ops/benchmarks/OPTIMIZATION_LOG_2026-11-29.md).
@@ -35,7 +36,7 @@ ln -s ~/Projects/inkling-workforce ~/.gemini/config/plugins/inkling-workforce
 ## 2. Standalone CLI & 24/7 Backlog Loop
 
 ```bash
-# List roles or inspect live macOS thermal & duty-cycle state
+# List roles or inspect live macOS hardware thermal state
 ./src/cli.mjs roles
 ./src/cli.mjs thermal
 
@@ -45,7 +46,7 @@ ln -s ~/Projects/inkling-workforce ~/.gemini/config/plugins/inkling-workforce
 # Run an unattended 24/7 backlog grinder (keep private backlogs in git-ignored ops/local/)
 ./src/cli.mjs loop ops/local/BACKLOG.md --cwd ~/Projects/my-app
 
-# Generate a 5-hour Local Build & GitHub Sign-Off Digest + live telemetry benchmark
+# Generate a Local Build & GitHub Sign-Off Digest + live telemetry benchmark
 ./src/cli.mjs digest --cwd ~/Projects/my-app --hours 5
 ./src/cli.mjs benchmark
 ```
